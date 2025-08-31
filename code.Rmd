@@ -1,0 +1,155 @@
+---
+title: "code"
+output: html_document
+date: "2025-08-31"
+---
+#Fig.5A
+#A comprehensive single-cell map of T cell exhaustion-associated immune environments in human breast cancer
+
+library(Seurat)
+library(tidyverse)
+library(dplyr)
+library(patchwork)
+library(rliger)
+library(RColorBrewer)
+library(reshape2)
+library(ggsci)
+library(ggstatsplot)
+library(data.table)
+library(ggplot2)
+library(patchwork)
+library(tidydr)
+library(harmony)
+library(ggpubr)
+library(readxl)
+
+all.myeloid <- TAMs
+
+M1_features <- c("NOS2", "IL12A", "IL12B", "FCGR1A", "FCGR1B", "CD80", "IL23A", "CXCL9", "CXCL10", "CD86", "IL1A", "IL1B", "IL6", "TNF", "CCL5", "IRF5", "IRF1", "CD40", "IDO1", "KYNU", "CCR7" )
+
+M2_features <- c("ARG2", "IL10", "FCGR2A", "FCGR2B",  "CD200R1", "PDCD1LG2", "CD274", "MARCO", "CSF1R", "MRC1", "IL1RN", "IL1R2", "IL4R", "CCL4", "CCL13", "CCL20", "CCL17", "CCL18", "CCL22", "LYVE1", "VEGFA", "VEGFB", "VEGFC", "VEGFD", "EGF", "CTSA", "CTSB", "CTSC", "CTSD","TGFB1", "TGFB2", "TGFB3", "MMP14", "MMP19", "MMP9", "CLEC7A", "WNT7B", "FASLG", "TNFSF12", "TNFSF8", "CD276", "VTCN1", "MSR1", "FN1", "IRF4")
+
+# Signature of 15 random genes (as a control)
+set.seed(20240718)
+random <- sample(rownames(all.myeloid), 15)
+
+
+log100000 <- function(x) {
+  y <- log(x*100000)
+  return(y)
+}
+
+#initialize tables
+score = NULL
+score$cells <- all.myeloid@assays[["RNA"]]@data@Dimnames[[2]]
+attr.score <- as.data.frame(score)
+supp.score <- as.data.frame(score)
+
+#calculate values for each feature and add to tables
+for (i in M1_features) {
+  percent.i <- GetAssayData(object=all.myeloid[["RNA"]], slot = 'counts')[i,] / Matrix::colSums(x = GetAssayData(object = all.myeloid[["RNA"]], slot = 'counts'))
+  logpercent.i <- sapply(percent.i, FUN = log100000)
+  logpercent.i <- ifelse(logpercent.i == "-Inf" | logpercent.i == "Inf", 0, logpercent.i)
+  logpercent.i <- as.data.table(logpercent.i)
+  colnames(logpercent.i) <- i
+  attr.score <- cbind(attr.score, logpercent.i)
+}
+
+for (i in M2_features) {
+  percent.i <- GetAssayData(object=all.myeloid[["RNA"]], slot = 'counts')[i,] / Matrix::colSums(x = GetAssayData(object = all.myeloid[["RNA"]], slot = 'counts'))
+  logpercent.i <- sapply(percent.i, FUN = log100000)
+  logpercent.i <- ifelse(logpercent.i == "-Inf" | logpercent.i == "Inf", 0, logpercent.i)
+  logpercent.i <- as.data.table(logpercent.i)
+  colnames(logpercent.i) <- i
+  supp.score <- cbind(supp.score, logpercent.i)
+}
+
+#sum up all values per cell and attach to Seurat object metadata
+rownames(attr.score) <- attr.score$cells
+attr.score$cells <- NULL
+attr.score$sum <- rowSums(attr.score)
+all.myeloid$attr <- attr.score$sum
+
+rownames(supp.score) <- supp.score$cells
+supp.score$cells <- NULL
+supp.score$sum <- rowSums(supp.score)
+all.myeloid$supp <- supp.score$sum
+
+
+logGeneContribution <- function(object, gene) {
+  contrib.cell <- object[,gene]/object[,"sum"]
+  contrib.cell <- ifelse(contrib.cell == "-Inf", 0, contrib.cell)
+  contr.gene <- mean(contrib.cell, na.rm = TRUE)
+  return(contr.gene)
+}
+
+supp_contr <- sapply(M2_features, logGeneContribution, object=supp.score)
+names(supp_contr) <- M2_features
+head(supp_contr)
+
+attr_contr <- sapply(M1_features, logGeneContribution,object=attr.score)
+names(attr_contr) <- M1_features
+head(attr_contr)
+
+
+## Plot
+supp.df <- data.frame(gene = M2_features, contribution = supp_contr)
+p_contr_supp = ggplot(supp.df, aes(x=gene, y=contribution))+
+  geom_col()+
+  theme(panel.background = element_blank())+
+  coord_flip()
+
+attr.df <- data.frame(gene = M1_features, contribution = attr_contr)
+p_contr_attr = ggplot(attr.df, aes(x=gene, y=contribution))+
+  geom_col()+
+  theme(panel.background = element_blank())+
+  coord_flip()
+
+p <- p_contr_supp / p_contr_attr
+p
+dev.off()
+
+# Get mean attr and supp percentages per cluster
+Idents(all.myeloid) <- all.myeloid$Myeloid_type
+attrsupp_means <- data.frame(attr_signature = double(),
+                             supp_signature = double())
+all.myeloid$Myeloid_type <- as.factor(all.myeloid$Myeloid_type)
+clusterlist <- levels(all.myeloid$Myeloid_type)
+
+for (i in clusterlist) {
+  cluster.i <- subset(x= all.myeloid, idents = i)
+  newline <- c(mean(cluster.i$attr), mean(cluster.i$supp))
+  attrsupp_means <- rbind(attrsupp_means, newline)
+  rm(cluster.i)
+}
+
+attrsupp_means$cluster <- clusterlist
+colnames(attrsupp_means) <- c("M1_signature", "M2_signature", "cluster")
+
+##add metacluster ids
+attrsupp_means$metacluster <- c("TAM-1","TAM-2","TAM-3","TAM-4","TAM-5","TAM-6","TAM-7","TAM-8")
+
+#Scatterplot of cluster means
+ggplot(attrsupp_means, aes(x=M1_signature, y=M2_signature)) +
+  geom_point(aes(color=cluster), size=5)+
+  geom_text_repel(label=attrsupp_means$cluster,
+                  size = 5, 
+                  box.padding =1,  
+                  point.padding = 0.5, 
+                  segment.color = 'grey50', 
+                  segment.size = 0.5, 
+                  max.overlaps = Inf )+
+  theme(axis.line.x = element_line(colour = "black", size = 0.25),
+        axis.line.y = element_line(colour = "black", size = 0.25),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        panel.border = element_rect(colour = "black", fill=NA, size=1),
+        panel.background = element_blank(),
+        axis.title.x = element_text(size=12), 
+        axis.title.y = element_text(size=12),
+        legend.position = "none" )+
+  xlab("M1 signature score")+
+  ylab("M2 signature score")+
+  scale_x_continuous(limits = c(9,19), breaks = seq(9, 19, by = 3))+
+  scale_y_continuous(limits = c(30, 70))+
+  labs(color = "Cluster")
